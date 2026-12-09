@@ -15,20 +15,12 @@
     <h1>IPTV FREE TV</h1>
 
     <div class="channels-container">
-      <!-- Coluna esquerda: Lista de canais -->
-      <div class="channels-column-left">
+      <!-- Grade (catálogo) de canais em largura total: cada card mostra a logo e o nome -->
+      <div class="channels-column-full">
         <div id="channelListWrap">
           <h2>Canais</h2>
           <div id="letterBar"></div>
           <ul id="channelList"></ul>
-        </div>
-      </div>
-
-      <!-- Coluna direita: Logo do canal -->
-      <div class="channels-column-right">
-        <div id="channelLogo">
-          <img id="logoImage" src="" alt="Logo do canal" style="display:none;" />
-          <p id="logoPlaceholder">Selecione um canal para ver a logo</p>
         </div>
       </div>
     </div>
@@ -36,7 +28,8 @@
     <p class="hint">
       Este player ja carrega automaticamente uma lista publica de canais (iptv-org) ao abrir.
       Se preferir, cole abaixo o endereco (URL) da sua propria playlist M3U/M3U8, ou cole o conteudo M3U diretamente.
-      Use as setas do controle remoto para navegar, OK/Enter para selecionar, e o menu de letras acima da lista
+      Use as setas do controle remoto para navegar na grade de canais (esquerda/direita entre cards da linha,
+      cima/baixo entre linhas), OK/Enter para selecionar, e o menu de letras acima da grade
       para pular direto para os canais que comecam com aquela letra.
     </p>
 
@@ -75,6 +68,11 @@ https://exemplo.com/stream.m3u8"></textarea>
   <!-- TELA DO PLAYER -->
   <div id="playerScreen">
     <video id="video" controls autoplay></video>
+    <!-- Botao de voltar para o mouse: aparece perto do canto superior esquerdo
+         do player (ver script.js). tabindex=-1: nao entra na navegacao por controle. -->
+    <button id="btnBack" type="button" tabindex="-1" title="Voltar a lista" aria-label="Voltar a lista">&#8592;</button>
+    <!-- Favorito do canal atual, ao lado do voltar (mesma zona do canto) -->
+    <button id="btnFav" type="button" tabindex="-1" title="Adicionar aos favoritos" aria-label="Adicionar aos favoritos">&#9734;</button>
     <div id="helpBar">Voltar/Back: retorna a lista &nbsp;|&nbsp; Cima/Baixo: troca canal &nbsp;|&nbsp; Esquerda/Direita: volume &nbsp;|&nbsp; OK: play/pause</div>
     <div id="osd"></div>
   </div>
