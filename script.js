@@ -11,10 +11,68 @@
   var statusEl = document.getElementById("status");
   var channelListEl = document.getElementById("channelList");
   var letterBarEl = document.getElementById("letterBar");
+  var loadedLogoCards = []; // cards com logo carregada no momento (memoria da TV)
   var osd = document.getElementById("osd");
   var helpBar = document.getElementById("helpBar");
+  var btnBack = document.getElementById("btnBack"); // voltar do mouse, no player
+  var btnFav = document.getElementById("btnFav"); // favorito do mouse, no player
   var hlsInstance = null;
-  var currentFilterLetter = null; // null = "Todos"; senao "A".."Z", "0-9" ou "#"
+  var currentFilterLetter = null; // null = "Todos"; senao "A".."Z", "0-9", "#" ou FAV_FILTER
+  var FAV_FILTER = "FAV"; // filtro especial da barra de letras (nao colide com A-Z/0-9/#)
+
+  // ---------- Favoritos (persistidos por URL em localStorage) ----------
+  var FAVORITES_KEY = "iptv_player_favorites";
+  var favorites = []; // URLs dos canais favoritos
+  try {
+    var savedFavs = localStorage.getItem(FAVORITES_KEY);
+    if (savedFavs) {
+      var parsedFavs = JSON.parse(savedFavs);
+      if (parsedFavs && typeof parsedFavs.push === "function") { favorites = parsedFavs; }
+    }
+  } catch (e) { favorites = []; }
+
+  function isFavorite(url) {
+    for (var i = 0; i < favorites.length; i++) {
+      if (favorites[i] === url) { return true; }
+    }
+    return false;
+  }
+
+  function saveFavorites() {
+    try { localStorage.setItem(FAVORITES_KEY, JSON.stringify(favorites)); } catch (e) {}
+  }
+
+  /**
+   * Adiciona/remove o canal dos favoritos e atualiza o botao estrela do player.
+   * @param {number} index Indice do canal na lista `channels`.
+   */
+  function toggleFavorite(index) {
+    var ch = channels[index];
+    if (!ch) { return; }
+    var found = -1;
+    for (var i = 0; i < favorites.length; i++) {
+      if (favorites[i] === ch.url) { found = i; break; }
+    }
+    if (found >= 0) { favorites.splice(found, 1); }
+    else { favorites.push(ch.url); }
+    saveFavorites();
+    updateFavButton();
+    // A grade so e re-renderizada no filtro de favoritos ao voltar a lista
+    // (backToList): renderizar com a tela oculta zeraria o focusIndex.
+  }
+
+  /**
+   * Reflete no botao estrela se o canal atual (player) e favorito ou nao.
+   */
+  function updateFavButton() {
+    if (!btnFav) { return; }
+    var fav = currentChannelIndex >= 0 && channels[currentChannelIndex] &&
+              isFavorite(channels[currentChannelIndex].url);
+    btnFav.textContent = fav ? "\u2605" : "\u2606"; // estrela cheia / vazia
+    btnFav.setAttribute("title", fav ? "Remover dos favoritos" : "Adicionar aos favoritos");
+    btnFav.setAttribute("aria-label", fav ? "Remover dos favoritos" : "Adicionar aos favoritos");
+    btnFav.className = btnFav.className.replace(/\s*fav-active/g, "") + (fav ? " fav-active" : "");
+  }
 
   /**
    * Atualiza a mensagem de status exibida na interface.
@@ -129,6 +187,14 @@
     allBtn.addEventListener("click", function () { selectLetter(null); });
     letterBarEl.appendChild(allBtn);
 
+    // Favoritos logo apos "Todos" (e antes da letra "A")
+    var favBtn = document.createElement("button");
+    favBtn.className = "btn letter-btn" + (currentFilterLetter === FAV_FILTER ? " letter-active" : "");
+    favBtn.textContent = "\u2605 Favoritos";
+    favBtn.setAttribute("tabindex", "0");
+    favBtn.addEventListener("click", function () { selectLetter(FAV_FILTER); });
+    letterBarEl.appendChild(favBtn);
+
     for (var i = 0; i < letters.length; i++) {
       (function (letter) {
         var btn = document.createElement("button");
@@ -150,6 +216,9 @@
     if (!ch) { return; }
     var logoImg = document.getElementById("logoImage");
     var logoPlaceholder = document.getElementById("logoPlaceholder");
+    // Sem o painel lateral de preview (a logo agora fica no card da grade),
+    // esta função só serve para quem ainda tiver esse painel no HTML.
+    if (!logoImg || !logoPlaceholder) { return; }
     if (ch.logo) {
       logoImg.src = ch.logo;
       logoImg.style.display = "block";
@@ -168,28 +237,171 @@
   function renderChannelList() {
     renderLetterBar();
     channelListEl.innerHTML = "";
+    loadedLogoCards = []; // cards antigos foram destruidos junto com o innerHTML
     var firstFilteredIndex = -1;
     for (var i = 0; i < channels.length; i++) {
-      if (currentFilterLetter !== null && getLetterGroup(channels[i].name) !== currentFilterLetter) {
+      if (currentFilterLetter === FAV_FILTER) {
+        if (!isFavorite(channels[i].url)) { continue; }
+      } else if (currentFilterLetter !== null && getLetterGroup(channels[i].name) !== currentFilterLetter) {
         continue;
       }
       if (firstFilteredIndex === -1) { firstFilteredIndex = i; }
       var li = document.createElement("li");
-      li.textContent = channels[i].name;
       li.setAttribute("data-index", i);
       li.setAttribute("tabindex", "0");
-      (function (idx) {
-        li.addEventListener("click", function () { playChannel(idx); });
-        li.addEventListener("focus", function () { updateChannelLogo(idx); });
-        li.addEventListener("mouseover", function () { updateChannelLogo(idx); });
-      })(i);
+      li.setAttribute("title", channels[i].name);
+
+      // Card do catálogo: logo (ou inicial, se não houver/falhar) + nome abaixo.
+      // Montado com createElement/textContent (sem innerHTML com dados da playlist).
+      var logoBox = document.createElement("div");
+      logoBox.className = "channel-card-logo";
+      var trimmedName = channels[i].name.replace(/^\s+/, "");
+      var placeholder = document.createElement("span");
+      placeholder.className = "channel-card-placeholder";
+      placeholder.textContent = trimmedName ? trimmedName.charAt(0).toUpperCase() : "?";
+      logoBox.appendChild(placeholder);
+      if (channels[i].logo) {
+        var img = document.createElement("img");
+        img.className = "channel-card-img";
+        img.setAttribute("alt", "");
+        // NAO atribui o src aqui: TVs antigas ignoram loading=lazy e
+        // baixariam centenas de logos de uma vez (memoria/rede). O src so
+        // e colocado em loadCardLogo(), para cards visiveis ou focados;
+        // ate la o card mostra a inicial. onerror/onload antes do src.
+        // Nada de atributo loading=lazy aqui: com a img em display:none ate
+        // carregar, o navegador adia imagens lazy para sempre (deadlock).
+        img.style.display = "none";
+        img.setAttribute("data-logo-src", channels[i].logo);
+        // onload/onerror ficam em loadCardLogo(): la a img e local do elemento.
+        // Se fossem definidos aqui, o var do loop faria o onload de todos os
+        // cards valer so para a ultima img criada (as outras nunca apareciam).
+        logoBox.appendChild(img);
+        li.setAttribute("data-has-logo", "1");
+      }
+      li.appendChild(logoBox);
+
+      var nameEl = document.createElement("div");
+      nameEl.className = "channel-card-name";
+      nameEl.textContent = channels[i].name;
+      li.appendChild(nameEl);
+
+      (function (idx, el) {
+        el.addEventListener("click", function () { playChannel(idx); });
+        el.addEventListener("focus", function () { syncFocusIndexFromActive(); loadCardLogo(el); updateChannelLogo(idx); });
+        el.addEventListener("mouseover", function () { loadCardLogo(el); updateChannelLogo(idx); });
+      })(i, li);
       channelListEl.appendChild(li);
     }
+    if (firstFilteredIndex === -1) {
+      // lista vazia (ex.: favoritos ainda sem nenhum canal): aviso sem foco.
+      // Sem data-index/tabindex: rebuildFocusables so coleta li[data-index].
+      var emptyLi = document.createElement("li");
+      emptyLi.className = "empty-state";
+      emptyLi.textContent = (currentFilterLetter === FAV_FILTER)
+        ? "Nenhum favorito ainda. Abra um canal e clique na estrela ao lado do botao de voltar para adiciona-lo aqui."
+        : "Nenhum canal nesta lista.";
+      channelListEl.appendChild(emptyLi);
+    }
     rebuildFocusables();
+    syncVisibleCardLogos();
     if (firstFilteredIndex !== -1) {
       updateChannelLogo(firstFilteredIndex);
     }
   }
+
+  /**
+   * Coloca o src da logo de um card, se ela ainda nao foi carregada.
+   * Marca data-logo-loaded e registra em loadedLogoCards; o data-logo-src fica
+   * guardado para recarregar depois que unloadCardLogo liberar a memoria.
+   * @param {HTMLElement} li Card do canal (li com data-has-logo).
+   */
+  function loadCardLogo(li) {
+    if (!li || !li.getAttribute || li.getAttribute("data-has-logo") !== "1") { return; }
+    if (li.getAttribute("data-logo-loaded") === "1") { return; } // ja esta na memoria
+    var imgs = li.getElementsByTagName("img");
+    if (imgs.length === 0) { return; }
+    var img = imgs[0];
+    var src = img.getAttribute("data-logo-src");
+    if (!src) { return; }
+    // handlers locais DESTE elemento (sem closure sobre var de loop):
+    // carregou -> mostra a img e esconde a inicial; falhou -> mantem a inicial
+    var spans = li.getElementsByTagName("span");
+    var placeholder = spans.length > 0 ? spans[0] : null;
+    img.onerror = function () {
+      img.style.display = "none";
+      if (placeholder) { placeholder.style.display = "block"; }
+    };
+    img.onload = function () {
+      img.style.display = "";
+      if (placeholder) { placeholder.style.display = "none"; }
+    };
+    // Mantem data-logo-src (unloadCardLogo precisa dele para recarregar) e
+    // marca o card como carregado; syncVisibleCardLogos descarrega fora da tela.
+    li.setAttribute("data-logo-loaded", "1");
+    loadedLogoCards.push(li);
+    img.src = src;
+  }
+
+  /**
+   * Libera a memoria da logo de um card que saiu da area visivel: tira o src
+   * (o navegador descarta o bitmap decodificado) e volta a mostrar a inicial.
+   * O data-logo-src continua no elemento para recarregar ao voltar a tela.
+   * @param {HTMLElement} li Card do canal.
+   */
+  function unloadCardLogo(li) {
+    if (!li || !li.getAttribute || li.getAttribute("data-logo-loaded") !== "1") { return; }
+    li.removeAttribute("data-logo-loaded");
+    var imgs = li.getElementsByTagName("img");
+    if (imgs.length === 0) { return; }
+    var img = imgs[0];
+    img.onload = null; // antes de tirar o src, para nao disparar handlers
+    img.onerror = null;
+    img.removeAttribute("src");
+    img.style.display = "none";
+    var spans = li.getElementsByTagName("span");
+    if (spans.length > 0) { spans[0].style.display = ""; }
+  }
+
+  /**
+   * Mantem carregadas SOMENTE as logos dos cards atualmente visiveis.
+   * TVs antigas tem memoria limitada: card que sai da tela tem o src removido
+   * (unloadCardLogo libera o bitmap) e os que entraram sao carregados.
+   * Chamada apos renderizar e a cada scroll/resize da grade.
+   */
+  function syncVisibleCardLogos() {
+    if (!channelListEl.getBoundingClientRect) { return; }
+    var listRect = channelListEl.getBoundingClientRect();
+    // grade oculta (player aberto): rect zerado, nada a sincronizar agora
+    if (listRect.bottom === listRect.top) { return; }
+
+    // 1) descarrega as logos ja carregadas que nao estao mais visiveis
+    for (var j = loadedLogoCards.length - 1; j >= 0; j--) {
+      var loadedLi = loadedLogoCards[j];
+      var loadedRect = loadedLi.getBoundingClientRect ? loadedLi.getBoundingClientRect() : null;
+      var stillVisible = loadedRect && loadedRect.bottom > listRect.top && loadedRect.top < listRect.bottom;
+      if (!stillVisible) {
+        unloadCardLogo(loadedLi);
+        loadedLogoCards.splice(j, 1);
+      }
+    }
+
+    // 2) carrega as pendentes que estao visiveis agora (cards em ordem na grade)
+    var items = channelListEl.children;
+    for (var i = 0; i < items.length; i++) {
+      if (items[i].getAttribute("data-has-logo") !== "1") { continue; }
+      if (items[i].getAttribute("data-logo-loaded") === "1") { continue; }
+      var rect = items[i].getBoundingClientRect();
+      if (rect.top >= listRect.bottom) { break; } // em ordem: o resto esta abaixo
+      if (rect.bottom > listRect.top) {
+        loadCardLogo(items[i]);
+      }
+    }
+  }
+
+  // Ao rolar a grade, sincroniza quais logos ficam carregadas.
+  channelListEl.addEventListener("scroll", function () { syncVisibleCardLogos(); });
+  // Mudanca de resolucao/orientacao expoe/esconde cards sem scroll nem foco.
+  window.addEventListener("resize", function () { syncVisibleCardLogos(); });
 
   // Dominios de servicos de streaming licenciados/comerciais que bloqueiam explicitamente
   // reproducao fora dos apps oficiais (via CORS restrito e/ou DRM). Nao adicionamos esses
@@ -412,6 +624,8 @@
     setupScreen.style.display = "none";
     playerScreen.style.display = "block";
     helpBar.style.display = "block";
+    hideBackButton();
+    updateFavButton();
     showOsd(ch.name);
     startPlayback(ch.url);
   }
@@ -603,16 +817,40 @@
     ensureHlsJsLoaded(function (ok) {
       if (ok && window.Hls && window.Hls.isSupported && window.Hls.isSupported()) {
         setStatus("");
-        hlsInstance = new window.Hls();
-        hlsInstance.loadSource(url);
-        hlsInstance.attachMedia(video);
-        hlsInstance.on(window.Hls.Events.MANIFEST_PARSED, function () {
+        var hls = new window.Hls();
+        hlsInstance = hls;
+        hls.loadSource(url);
+        hls.attachMedia(video);
+        hls.on(window.Hls.Events.MANIFEST_PARSED, function () {
           safePlay();
         });
-        hlsInstance.on(window.Hls.Events.ERROR, function (event, data) {
-          if (data && data.fatal) {
-            setStatus("Erro ao reproduzir via hls.js (" + data.type + "). O canal pode estar fora do ar ou bloqueado.");
+        var fatalHandled = false; // so o 1o erro fatal agenda o retorno a lista
+        hls.on(window.Hls.Events.ERROR, function (event, data) {
+          if (!data || !data.fatal || fatalHandled) { return; }
+          fatalHandled = true;
+          // Erro fatal (rede/CORS, midia ou outro): avisa NA TELA do player
+          // (o status fica na tela de lista, escondida agora) e volta a lista.
+          // CORS quem decide e o servidor do canal: sem o cabecalho
+          // Access-Control-Allow-Origin nenhum navegador contorna isso via
+          // hls.js -- so nao acontece no HLS nativo de algumas TVs/Safari.
+          var msg;
+          var networkErrorType = (window.Hls.ErrorTypes && window.Hls.ErrorTypes.NETWORK_ERROR) || "networkError";
+          if (data.type === networkErrorType) {
+            msg = "O servidor deste canal bloqueou a reproducao (CORS) ou esta fora do ar. " +
+                  "Nao ha como o navegador contornar -- tente outro canal. Voltando a lista...";
+          } else {
+            msg = "Erro ao reproduzir este canal (" + (data.type || "erro desconhecido") + "). " +
+                  "O canal pode estar fora do ar ou bloqueado. Voltando a lista...";
           }
+          setStatus(msg);
+          showOsd(msg);
+          // volta junto com o fim do OSD (4s), sem deixar tela preta vazia
+          setTimeout(function () {
+            // so volta se ainda estiver neste canal/player (nao trocou de canal)
+            if (hlsInstance === hls && playerScreen.style.display === "block") {
+              backToList();
+            }
+          }, 4500);
         });
       } else {
         setStatus("Este navegador nao suporta HLS nativo nem MediaSource Extensions (hls.js). Nao e possivel reproduzir este canal aqui.");
@@ -683,8 +921,85 @@
     video.load();
     playerScreen.style.display = "none";
     helpBar.style.display = "none";
+    hideBackButton();
     osd.style.display = "none";
-    setupScreen.style.display = "block";
+    // "" (e nao "block"): restaura o display:flex do CSS. Com "block" a cadeia
+    // flex quebrava, a grade crescia sem rolar e a barra de rolagem sumia.
+    setupScreen.style.display = "";
+    if (currentFilterLetter === FAV_FILTER) {
+      // favoritos mudou no player: re-renderiza ja com a tela visivel
+      // (renderChannelList tambem reconstrói focos e recarrega logos visiveis)
+      renderChannelList();
+    } else {
+      // reaplica o foco real no elemento da grade (activeElement volta p/ body
+      // ao esconder a tela), senao a 1a seta nao reconheceria o card focado
+      rebuildFocusables();
+      // e recarrega as logos dos cards visiveis (podem ter sido descarregadas)
+      syncVisibleCardLogos();
+    }
+  }
+
+  // ---------- Botao de voltar para o mouse (canto superior esquerdo) ----------
+  // So aparece com o mouse perto do canto; fora disso fica invisivel e nao
+  // recebe cliques (o clique continua indo para o video). Nao entra na
+  // navegacao por controle remoto (tabindex=-1 e fora de #setup).
+  var BACK_BTN_ZONE_X = 150; // distancia do canto esquerdo (px) que revela o botao
+  var BACK_BTN_ZONE_Y = 120; // distancia do topo (px) que revela o botao
+  var backBtnHideTimer = null;
+
+  // voltar e favorito aparecem/somem juntos, na mesma zona do canto
+  function setPlayerMouseButtonsVisible(visible) {
+    var btns = [btnBack, btnFav];
+    for (var i = 0; i < btns.length; i++) {
+      var b = btns[i];
+      if (!b) { continue; }
+      if (visible) {
+        if (b.className.indexOf("visible") === -1) {
+          b.className = b.className.replace(/\s*$/, "") + " visible";
+        }
+      } else {
+        b.className = b.className.replace(/\s*visible/, "");
+      }
+    }
+  }
+
+  function hideBackButton() {
+    if (backBtnHideTimer) { clearTimeout(backBtnHideTimer); backBtnHideTimer = null; }
+    setPlayerMouseButtonsVisible(false);
+  }
+
+  function showBackButton() {
+    if (backBtnHideTimer) { clearTimeout(backBtnHideTimer); backBtnHideTimer = null; }
+    setPlayerMouseButtonsVisible(true);
+  }
+
+  function scheduleHideBackButton() {
+    if (backBtnHideTimer) { clearTimeout(backBtnHideTimer); }
+    // pequena folga para o mouse sair da zona sem o botao piscar na tela
+    backBtnHideTimer = setTimeout(hideBackButton, 1200);
+  }
+
+  if (btnBack) {
+    playerScreen.addEventListener("mousemove", function (e) {
+      var rect = playerScreen.getBoundingClientRect();
+      var x = e.clientX - rect.left;
+      var y = e.clientY - rect.top;
+      if (x < BACK_BTN_ZONE_X && y < BACK_BTN_ZONE_Y) {
+        showBackButton();
+      } else {
+        scheduleHideBackButton();
+      }
+    });
+    playerScreen.addEventListener("mouseleave", hideBackButton);
+    btnBack.addEventListener("click", function () {
+      backToList();
+    });
+  }
+
+  if (btnFav) {
+    btnFav.addEventListener("click", function () {
+      toggleFavorite(currentChannelIndex);
+    });
   }
 
   var osdTimer = null;
@@ -706,7 +1021,7 @@
    */
   function rebuildFocusables() {
     focusables = [];
-    var btns = setupScreen.querySelectorAll(".btn, #playlistUrl, #playlistText, #channelList li");
+    var btns = setupScreen.querySelectorAll(".btn, #playlistUrl, #playlistText, #channelList li[data-index]");
     for (var i = 0; i < btns.length; i++) {
       // ignora elementos ocultos (ex.: dentro de #pasteRow quando display:none)
       if (btns[i].offsetParent !== null) {
@@ -716,6 +1031,19 @@
     if (focusIndex >= focusables.length) { focusIndex = focusables.length - 1; }
     if (focusIndex < 0 && focusables.length > 0) { focusIndex = 0; }
     applyFocusClass();
+  }
+
+  /**
+   * Ressincroniza focusIndex com o elemento realmente focado, caso o foco
+   * tenha mudado fora do nosso controle (clique do mouse, Tab, retorno do
+   * player). Sem isso a matematica da grade usaria uma posicao errada.
+   */
+  function syncFocusIndexFromActive() {
+    var active = document.activeElement;
+    if (!active) { return; }
+    for (var i = 0; i < focusables.length; i++) {
+      if (focusables[i] === active) { focusIndex = i; return; }
+    }
   }
 
   /**
@@ -765,6 +1093,23 @@
   }
 
   /**
+   * Conta quantos cards de canal cabem na primeira linha da grade,
+   * comparando o offsetTop dos itens com o do primeiro card.
+   * @returns {number} Colunas da grade (padrao 1 se nao der para medir).
+   */
+  function getGridColumns() {
+    var firstTop = null;
+    var cols = 0;
+    var items = channelListEl.children;
+    for (var i = 0; i < items.length; i++) {
+      if (firstTop === null) { firstTop = items[i].offsetTop; }
+      if (items[i].offsetTop !== firstTop) { break; }
+      cols++;
+    }
+    return cols > 0 ? cols : 1;
+  }
+
+  /**
    * Ativa o elemento atualmente focado, simulando o botao OK/Enter.
    * Se for um canal, inicia a reproducao; caso contrario, dispara o clique.
    */
@@ -794,9 +1139,9 @@
   // costumam usar codigos diferentes; use o modo ?debug=1 abaixo para descobrir o real)
   var KEY_BACK = [8, 27, 10009, 461, 4];
 
-  // Quantidade de posicoes que as setas esquerda/direita pulam quando o foco
-  // esta sobre um item da lista de canais (navegacao rapida em listas grandes).
-  var PAGE_JUMP = 10;
+  // Na grade de canais, esquerda/direita andam 1 card e cima/baixo andam
+  // uma linha inteira. O numero de colunas vem do layout (getGridColumns),
+  // para nao precisar acertar esse valor na mao se o CSS mudar.
 
   // ---------- Modo de depuracao de teclas (?debug=1 na URL) ----------
   // Os keyCodes reais do controle variam por modelo de Smart TV. Se algum botao
@@ -839,26 +1184,44 @@
     var active = document.activeElement;
     var isTyping = active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA");
 
-    // O foco esta sobre um item de canal (tem data-index)? So nesse caso as
-    // setas esquerda/direita fazem sentido como "salto" de N canais.
+    syncFocusIndexFromActive();
+
+    // O foco esta sobre um card de canal (tem data-index)? Nesse caso as setas
+    // navegam na grade: esquerda/direita = 1 card, cima/baixo = uma linha.
+    // Fora da grade (botoes/campos), as setas seguem a ordem linear de foco.
     var focusedIsChannel = !isTyping && active && active.hasAttribute && active.hasAttribute("data-index");
+    var channelRange = focusedIsChannel ? getChannelFocusRange() : null;
+    var gridCols = focusedIsChannel ? getGridColumns() : 1;
 
     if (KEY_DOWN.indexOf(code) !== -1 && !isTyping) {
-      e.preventDefault(); moveFocus(1);
+      e.preventDefault();
+      if (focusedIsChannel && focusIndex + gridCols > channelRange[1]) {
+        // sem card abaixo nesta coluna: sai da grade para o proximo foco abaixo
+        moveFocus(channelRange[1] - focusIndex + 1);
+      } else if (focusedIsChannel) {
+        moveFocus(gridCols, channelRange[0], channelRange[1]);
+      } else { moveFocus(1); }
     } else if (KEY_UP.indexOf(code) !== -1 && !isTyping) {
-      e.preventDefault(); moveFocus(-1);
+      e.preventDefault();
+      if (focusedIsChannel && focusIndex - gridCols < channelRange[0]) {
+        // primeira linha: sobe para o ultimo botao antes dos cards (barra de letras)
+        moveFocus(-(focusIndex - channelRange[0] + 1));
+      } else if (focusedIsChannel) {
+        moveFocus(-gridCols, channelRange[0], channelRange[1]);
+      } else { moveFocus(-1); }
     } else if (KEY_RIGHT.indexOf(code) !== -1 && focusedIsChannel) {
       e.preventDefault();
-      var rangeR = getChannelFocusRange();
-      moveFocus(PAGE_JUMP, rangeR[0], rangeR[1]);
+      moveFocus(1, channelRange[0], channelRange[1]);
     } else if (KEY_LEFT.indexOf(code) !== -1 && focusedIsChannel) {
       e.preventDefault();
-      var rangeL = getChannelFocusRange();
-      moveFocus(-PAGE_JUMP, rangeL[0], rangeL[1]);
+      moveFocus(-1, channelRange[0], channelRange[1]);
     } else if (KEY_OK.indexOf(code) !== -1 && !isTyping) {
       e.preventDefault(); activateFocused();
     } else if (KEY_DOWN.indexOf(code) !== -1 && isTyping && active.tagName === "INPUT") {
       moveFocus(1);
+    } else if (KEY_UP.indexOf(code) !== -1 && isTyping && active.tagName === "INPUT") {
+      // volta da saida da grade (que cai neste campo) para o ultimo card
+      moveFocus(-1);
     }
   });
 
