@@ -104,6 +104,35 @@
     border: 1px solid transparent;
     border-radius: 3px;
   }
+  /* Linha de pesquisa de canais (toggle pelo botao Pesquisar da barra) */
+  #searchRow {
+    margin-bottom: 8px;
+    font-size: 12px;
+  }
+  #searchRow label {
+    display: block;
+    font-size: 12px;
+    margin-bottom: 2px;
+    color: #dddddd;
+  }
+  #channelSearch {
+    width: 55%;
+    font-size: 12px;
+    padding: 6px;
+    border: 1px solid #444;
+    border-radius: 3px;
+    background: #1a1a1a;
+    color: #fff;
+  }
+  #channelSearch:focus {
+    border-color: #ffd166;
+    outline: none;
+  }
+  #searchInfo {
+    color: #b3b3b3;
+    font-size: 12px;
+    margin-left: 6px;
+  }
   .letter-btn.letter-active,
   .letter-btn.active {
     background: #f59e0b;
