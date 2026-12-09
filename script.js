@@ -17,8 +17,21 @@
   var btnBack = document.getElementById("btnBack"); // voltar do mouse, no player
   var btnFav = document.getElementById("btnFav"); // favorito do mouse, no player
   var hlsInstance = null;
-  var currentFilterLetter = null; // null = "Todos"; senao "A".."Z", "0-9", "#" ou FAV_FILTER
+  var currentFilterLetter = null; // null = "Todos"; senao "A".."Z", "0-9", "#", FAV_FILTER ou SEARCH_FILTER
   var FAV_FILTER = "FAV"; // filtro especial da barra de letras (nao colide com A-Z/0-9/#)
+  var SEARCH_FILTER = "SEARCH"; // filtro de pesquisa por nome (botao apos Favoritos)
+  var FOLD_MAP = { // acentos -> letra sem acento (usado por foldSearchText)
+    "à": "a", "á": "a", "â": "a", "ã": "a", "ä": "a",
+    "è": "e", "é": "e", "ê": "e", "ë": "e",
+    "ì": "i", "í": "i", "î": "i", "ï": "i",
+    "ò": "o", "ó": "o", "ô": "o", "õ": "o", "ö": "o",
+    "ù": "u", "ú": "u", "û": "u", "ü": "u",
+    "ç": "c", "ñ": "n"
+  };
+  var currentSearchQuery = ""; // texto atual da pesquisa (ja sem espacos nas pontas)
+  var searchRowEl = document.getElementById("searchRow");
+  var searchInputEl = document.getElementById("channelSearch");
+  var searchInfoEl = document.getElementById("searchInfo");
 
   // ---------- Favoritos (persistidos por URL em localStorage) ----------
   var FAVORITES_KEY = "iptv_player_favorites";
@@ -72,6 +85,62 @@
     btnFav.setAttribute("title", fav ? "Remover dos favoritos" : "Adicionar aos favoritos");
     btnFav.setAttribute("aria-label", fav ? "Remover dos favoritos" : "Adicionar aos favoritos");
     btnFav.className = btnFav.className.replace(/\s*fav-active/g, "") + (fav ? " fav-active" : "");
+  }
+
+  // ---------- Pesquisa de canais por nome ----------
+  /**
+   * Normaliza texto para comparar na pesquisa: minusculas e sem acentos
+   * (mapa manual, sem String.normalize, para funcionar em TVs antigas).
+   * @param {string} text Texto a normalizar.
+   * @returns {string} Texto normalizado.
+   */
+  function foldSearchText(text) {
+    return String(text || "").toLowerCase().replace(/[àáâãäèéêëìíîïòóôõöùúûüçñ]/g, function (ch) {
+      return FOLD_MAP[ch] || ch;
+    });
+  }
+
+  /**
+   * Le o campo de pesquisa, ativa o filtro de pesquisa e re-renderiza a grade.
+   * O elemento do campo nao e destruido na renderizacao, entao o foco de quem
+   * esta digitando e preservado (rebuildFocusables reconhece o mesmo elemento).
+   */
+  function applySearch() {
+    // com o player aberto, nao renderiza a grade oculta (zeraria o foco);
+    // a busca pendente e re-aplicada ao voltar (backToList)
+    if (playerScreen.style.display === "block") { return; }
+    currentSearchQuery = searchInputEl ? searchInputEl.value.replace(/^\s+|\s+$/g, "") : "";
+    currentFilterLetter = SEARCH_FILTER;
+    renderChannelList();
+  }
+
+  /**
+   * Abre a linha de pesquisa, ativa o filtro e joga o foco para o campo.
+   */
+  function openSearch() {
+    if (searchRowEl) { searchRowEl.style.display = "block"; }
+    currentFilterLetter = SEARCH_FILTER;
+    currentSearchQuery = searchInputEl ? searchInputEl.value.replace(/^\s+|\s+$/g, "") : "";
+    renderChannelList();
+    focusSearchInput();
+  }
+
+  /**
+   * Esconde a linha de pesquisa e limpa o texto (usado ao sair do modo busca).
+   */
+  function closeSearch() {
+    if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; } // debounce pendente nao reativa a busca
+    currentSearchQuery = "";
+    if (searchInputEl) { searchInputEl.value = ""; }
+    if (searchRowEl) { searchRowEl.style.display = "none"; }
+    if (searchInfoEl) { searchInfoEl.textContent = ""; }
+  }
+
+  function focusSearchInput() {
+    if (!searchInputEl) { return; }
+    try { searchInputEl.focus(); } catch (e) {}
+    syncFocusIndexFromActive();
+    applyFocusClass();
   }
 
   /**
@@ -169,6 +238,7 @@
    */
   function selectLetter(letter) {
     currentFilterLetter = letter;
+    if (letter !== SEARCH_FILTER) { closeSearch(); }
     renderChannelList();
   }
 
@@ -194,6 +264,14 @@
     favBtn.setAttribute("tabindex", "0");
     favBtn.addEventListener("click", function () { selectLetter(FAV_FILTER); });
     letterBarEl.appendChild(favBtn);
+
+    // Pesquisar logo apos "Favoritos" (e antes da letra "A")
+    var searchBtn = document.createElement("button");
+    searchBtn.className = "btn letter-btn" + (currentFilterLetter === SEARCH_FILTER ? " letter-active" : "");
+    searchBtn.textContent = "Pesquisar";
+    searchBtn.setAttribute("tabindex", "0");
+    searchBtn.addEventListener("click", function () { openSearch(); });
+    letterBarEl.appendChild(searchBtn);
 
     for (var i = 0; i < letters.length; i++) {
       (function (letter) {
@@ -239,13 +317,34 @@
     channelListEl.innerHTML = "";
     loadedLogoCards = []; // cards antigos foram destruidos junto com o innerHTML
     var firstFilteredIndex = -1;
+    var filteredCount = 0;
+    var renderedCount = 0;
+    var SEARCH_MAX_CARDS = 300; // teto de cards da pesquisa (termo amplo casa milhares)
+    var foldedQuery = (currentFilterLetter === SEARCH_FILTER) ? foldSearchText(currentSearchQuery) : "";
     for (var i = 0; i < channels.length; i++) {
       if (currentFilterLetter === FAV_FILTER) {
         if (!isFavorite(channels[i].url)) { continue; }
+      } else if (currentFilterLetter === SEARCH_FILTER) {
+        if (!foldedQuery) { continue; }
+        // nome dobrado cacheado no objeto do canal (nova playlist = objetos novos)
+        var foldedName = channels[i]._foldedName;
+        if (!foldedName) {
+          foldedName = foldSearchText(channels[i].name);
+          channels[i]._foldedName = foldedName;
+        }
+        if (foldedName.indexOf(foldedQuery) === -1) { continue; }
       } else if (currentFilterLetter !== null && getLetterGroup(channels[i].name) !== currentFilterLetter) {
         continue;
       }
+      filteredCount++;
       if (firstFilteredIndex === -1) { firstFilteredIndex = i; }
+      if (currentFilterLetter === SEARCH_FILTER && renderedCount >= SEARCH_MAX_CARDS) {
+        // passou do teto: nao cria mais cards nem varre o resto da lista
+        // (a contagem exibida e apenas "mais de 300")
+        if (filteredCount > SEARCH_MAX_CARDS) { break; }
+        continue;
+      }
+      renderedCount++;
       var li = document.createElement("li");
       li.setAttribute("data-index", i);
       li.setAttribute("tabindex", "0");
@@ -292,14 +391,29 @@
       })(i, li);
       channelListEl.appendChild(li);
     }
+    if (searchInfoEl) {
+      if (currentFilterLetter === SEARCH_FILTER && foldedQuery) {
+        searchInfoEl.textContent = (filteredCount > SEARCH_MAX_CARDS)
+          ? "Mais de " + SEARCH_MAX_CARDS + " canais encontrados -- refine a pesquisa"
+          : filteredCount + " canal(is) encontrado(s)";
+      } else {
+        searchInfoEl.textContent = "";
+      }
+    }
     if (firstFilteredIndex === -1) {
       // lista vazia (ex.: favoritos ainda sem nenhum canal): aviso sem foco.
       // Sem data-index/tabindex: rebuildFocusables so coleta li[data-index].
       var emptyLi = document.createElement("li");
       emptyLi.className = "empty-state";
-      emptyLi.textContent = (currentFilterLetter === FAV_FILTER)
-        ? "Nenhum favorito ainda. Abra um canal e clique na estrela ao lado do botao de voltar para adiciona-lo aqui."
-        : "Nenhum canal nesta lista.";
+      if (currentFilterLetter === FAV_FILTER) {
+        emptyLi.textContent = "Nenhum favorito ainda. Abra um canal e clique na estrela ao lado do botao de voltar para adiciona-lo aqui.";
+      } else if (currentFilterLetter === SEARCH_FILTER && !foldedQuery) {
+        emptyLi.textContent = "Digite o nome do canal no campo de pesquisa acima.";
+      } else if (currentFilterLetter === SEARCH_FILTER) {
+        emptyLi.textContent = "Nenhum canal encontrado para \"" + currentSearchQuery + "\".";
+      } else {
+        emptyLi.textContent = "Nenhum canal nesta lista.";
+      }
       channelListEl.appendChild(emptyLi);
     }
     rebuildFocusables();
@@ -926,9 +1040,12 @@
     // "" (e nao "block"): restaura o display:flex do CSS. Com "block" a cadeia
     // flex quebrava, a grade crescia sem rolar e a barra de rolagem sumia.
     setupScreen.style.display = "";
-    if (currentFilterLetter === FAV_FILTER) {
-      // favoritos mudou no player: re-renderiza ja com a tela visivel
+    if (currentFilterLetter === FAV_FILTER || currentFilterLetter === SEARCH_FILTER) {
+      // favoritos/pesquisa mudou no player: re-renderiza ja com a tela visivel
       // (renderChannelList tambem reconstrói focos e recarrega logos visiveis)
+      if (currentFilterLetter === SEARCH_FILTER && searchInputEl) {
+        currentSearchQuery = searchInputEl.value.replace(/^\s+|\s+$/g, "");
+      }
       renderChannelList();
     } else {
       // reaplica o foco real no elemento da grade (activeElement volta p/ body
@@ -1020,14 +1137,22 @@
    * Considera apenas elementos visíveis, para navegação com setas.
    */
   function rebuildFocusables() {
+    var previousActive = document.activeElement;
     focusables = [];
-    var btns = setupScreen.querySelectorAll(".btn, #playlistUrl, #playlistText, #channelList li[data-index]");
+    var btns = setupScreen.querySelectorAll(".btn, #playlistUrl, #playlistText, #channelSearch, #channelList li[data-index]");
     for (var i = 0; i < btns.length; i++) {
       // ignora elementos ocultos (ex.: dentro de #pasteRow quando display:none)
       if (btns[i].offsetParent !== null) {
         focusables.push(btns[i]);
       }
     }
+    // Se o elemento focado continua na lista (ex.: campo de pesquisa, que nao
+    // e recriado na renderizacao), mantem o foco nele em vez de numero antigo.
+    var foundPrevious = -1;
+    for (var j = 0; j < focusables.length; j++) {
+      if (focusables[j] === previousActive) { foundPrevious = j; break; }
+    }
+    if (foundPrevious >= 0) { focusIndex = foundPrevious; }
     if (focusIndex >= focusables.length) { focusIndex = focusables.length - 1; }
     if (focusIndex < 0 && focusables.length > 0) { focusIndex = 0; }
     applyFocusClass();
@@ -1226,6 +1351,34 @@
   });
 
   // ---------- Ligacoes de botoes ----------
+  // Pesquisa de canais: filtra a grade a cada tecla (input; keyup cobre TVs
+  // antigas sem evento input confiavel). Limpar volta ao aviso de "digite".
+  var searchTimer = null;
+  function scheduleSearch() {
+    // debounce: em TV lenta, re-renderizar a cada tecla travaria a digitação
+    if (searchTimer) { clearTimeout(searchTimer); }
+    searchTimer = setTimeout(function () { searchTimer = null; applySearch(); }, 250);
+  }
+  if (searchInputEl) {
+    searchInputEl.addEventListener("input", scheduleSearch);
+    searchInputEl.addEventListener("keyup", function (e) {
+      // setas/OK/Voltar nao mudam o texto: nao armar o debounce neles
+      var code = e.keyCode || e.which;
+      if (KEY_UP.indexOf(code) !== -1 || KEY_DOWN.indexOf(code) !== -1 ||
+          KEY_LEFT.indexOf(code) !== -1 || KEY_RIGHT.indexOf(code) !== -1 ||
+          KEY_OK.indexOf(code) !== -1 || KEY_BACK.indexOf(code) !== -1) { return; }
+      scheduleSearch();
+    });
+  }
+  var btnClearSearchEl = document.getElementById("btnClearSearch");
+  if (btnClearSearchEl) {
+    btnClearSearchEl.addEventListener("click", function () {
+      if (searchInputEl) { searchInputEl.value = ""; }
+      applySearch();
+      focusSearchInput();
+    });
+  }
+
   document.getElementById("btnLoadUrl").addEventListener("click", function () {
     loadFromUrl(document.getElementById("playlistUrl").value.replace(/^\s+|\s+$/g, ""));
   });
