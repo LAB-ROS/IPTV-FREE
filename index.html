@@ -20,6 +20,13 @@
         <div id="channelListWrap">
           <h2>Canais</h2>
           <div id="letterBar"></div>
+          <!-- Busca de canais: aparece ao clicar em "Pesquisar" na barra de letras -->
+          <div id="searchRow" style="display:none;">
+            <label for="channelSearch">Pesquisar canal</label>
+            <input type="text" id="channelSearch" placeholder="Digite o nome do canal..." />
+            <button class="btn" id="btnClearSearch" tabindex="0">Limpar</button>
+            <span id="searchInfo"></span>
+          </div>
           <ul id="channelList"></ul>
         </div>
       </div>
@@ -78,6 +85,6 @@ https://exemplo.com/stream.m3u8"></textarea>
   </div>
 
 </div>
-<script src="script.js"></script>
+<script src="script.js" charset="UTF-8"></script>
 </body>
 </html>
